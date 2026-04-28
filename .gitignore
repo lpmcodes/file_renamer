@@ -1,0 +1,6 @@
+__pycache__/
+build/
+files/
+.gitattributes
+novo_icone.ico
+Renomeador_LPM.spec
