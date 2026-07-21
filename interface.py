@@ -1,11 +1,32 @@
 import tkinter as tk
 from tkinter import filedialog, messagebox
 import os
+import platform
+import subprocess
 import pandas as pd
 from pathlib import Path
+import re
 
 # Importar motor
 from rename_files import executar_processo_renomeacao
+
+def abrir_arquivo_por_sistema(caminho_arquivo):
+    """
+    Função utilitária para abrir arquivos automaticamente de forma 
+    multiplataforma, identificando o Sistema Operacional vigente.
+    """
+    sistema = platform.system()
+    caminho_str = str(caminho_arquivo)
+
+    try:
+        if sistema == "Windows":
+            os.startfile(caminho_str)
+        elif sistema == "Darwin":  # macOS
+            subprocess.Popen(["open", caminho_str])
+        else:  # Linux (Ubuntu, Mint, Fedora, Debian, etc.)
+            subprocess.Popen(["xdg-open", caminho_str])
+    except Exception as e:
+        print(f"Não foi possível abrir o arquivo automaticamente no {sistema}: {e}")
 
 class RenomeadorApp:
     def __init__(self, root):
@@ -38,8 +59,6 @@ class RenomeadorApp:
             font=("Arial", 8, "italic"),
             fg="gray"                    
         )
-
-        # O anchor='se' (South-East) joga o texto para o canto inferior direito
         self.label_creditos.pack(side='bottom', anchor='se', padx=10, pady=5)
 
     def selecionar_pasta(self):
@@ -55,22 +74,79 @@ class RenomeadorApp:
             return
 
         folder = Path(diretorio)
-        arquivos = [f.name for f in folder.iterdir() if f.is_file() and f.name != "_lista_para_renomear.xlsx"]
         
-        df = pd.DataFrame({'Nome Atual': arquivos, 'Novo Nome': arquivos})
+        # Função interna para separar texto e números, permitindo o "Natural Sort"
+        def chave_ordenacao_natural(texto):
+            return [int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', texto)]
+        
+        # Ordenação natural idêntica ao Windows Explorer
+        arquivos = sorted(
+            [f.name for f in folder.iterdir() if f.is_file() and f.name != "_lista_para_renomear.xlsx"],
+            key=chave_ordenacao_natural
+        )
+        
+        # ALTERAÇÃO AQUI: Criando a coluna "Novo Nome" totalmente vazia
+        df = pd.DataFrame({'Nome Atual': arquivos, 'Novo Nome': [''] * len(arquivos)})
         self.caminho_excel = folder / "_lista_para_renomear.xlsx"
         
         try:
-            df.to_excel(self.caminho_excel, index=False)
-            os.startfile(self.caminho_excel)
+            with pd.ExcelWriter(self.caminho_excel, engine='openpyxl') as writer:
+                # 1. ABA PRINCIPAL (Arquivos)
+                df.to_excel(writer, index=False, sheet_name='Arquivos')
+                worksheet = writer.sheets['Arquivos']
+
+                # Ajuste automático de colunas para aba principal
+                for i, col in enumerate(df.columns):
+                    if not df.empty:
+                        max_len = max(df[col].astype(str).map(len).max(), len(str(col))) + 4
+                    else:
+                        max_len = len(str(col)) + 4
+                        
+                    col_letter = chr(65 + i)
+                    worksheet.column_dimensions[col_letter].width = max_len
+
+                # 2. SEGUNDA ABA (Modelo)
+                workbook = writer.book
+                ws_modelo = workbook.create_sheet(title='Modelo')
+                
+                # Inserindo os cabeçalhos desejados
+                ws_modelo.append(['Nome Base', 'Numeração', 'Extensão', 'Concatenado'])
+                
+                # Ajustando a largura das colunas do modelo
+                ws_modelo.column_dimensions['A'].width = 35
+                ws_modelo.column_dimensions['B'].width = 15
+                ws_modelo.column_dimensions['C'].width = 12
+                ws_modelo.column_dimensions['D'].width = 45
+
+                # Preenchendo formatação e fórmulas dinâmicas
+                num_linhas = max(50, len(arquivos) + 10) 
+                
+                for row in range(2, num_linhas + 1):
+                    ws_modelo[f'B{row}'].number_format = '@'
+                    ws_modelo[f'D{row}'] = f'=A{row}&B{row}&C{row}'
+
+            # Abre a planilha (com as duas abas)
+            abrir_arquivo_por_sistema(self.caminho_excel)
+            
             self.btn_renomear.pack(pady=10)
-            messagebox.showinfo("Excel Gerado", "Edite, salve e feche o Excel antes de prosseguir.")
+            messagebox.showinfo("Excel Gerado", "Planilha gerada com a aba 'Modelo' inclusa.\nEdite, salve e FECHE o Excel antes de prosseguir.")
+            
         except Exception as e:
             messagebox.showerror("Erro", f"Erro: {e}")
 
     def finalizar(self):
         try:
-            df = pd.read_excel(self.caminho_excel)
+            with open(self.caminho_excel, 'a'):
+                pass
+        except PermissionError:
+            messagebox.showerror("Erro de Permissão", "O Excel ainda está aberto! Salve e FECHE o arquivo antes de clicar em Renomear.")
+            return
+        except Exception as e:
+            messagebox.showerror("Erro", f"Não foi possível acessar o arquivo: {e}")
+            return
+
+        try:
+            df = pd.read_excel(self.caminho_excel, sheet_name='Arquivos')
             
             sucessos, erros = executar_processo_renomeacao(self.entrada_caminho.get(), df)
             
@@ -78,13 +154,9 @@ class RenomeadorApp:
             
             if self.caminho_excel.exists():
                 os.remove(self.caminho_excel)
-                print(f"Arquivo temporário {self.caminho_excel.name} removido.")
+                print(f"Arquivo temporário {self.caminho_excel.name} removido com sucesso.")
 
             self.btn_renomear.pack_forget()
             
-        except PermissionError:
-            # Se o usuário clicar no botão mas o Excel ainda estiver aberto, 
-            # o Windows não deixa o Python ler nem deletar o arquivo.
-            messagebox.showerror("Erro de Permissão", "O Excel ainda está aberto! Salve e feche o arquivo antes de clicar em Renomear.")
         except Exception as e:
             messagebox.showerror("Erro", f"Ocorreu um problema: {e}")
